@@ -30,6 +30,8 @@ BASIS = ["cz", "id", "rz", "sx", "x"]
 DEAD = 0.5          # error at or above this marks a dead qubit / disabled coupler
 ALIGN = 16          # delays are rounded to multiples of this many dt
 NH_COLS, NH_ROWS = 10, 12
+NH_DT = 4e-9
+NH_DURATIONS_DT = {"sx": 10, "x": 10, "id": 10, "cz": 17, "measure": 335, "reset": 100}   # phoenix, Dec 3-4
 
 MACHINE = {"ibm_fez": "heron", "ibm_kingston": "heron", "ibm_marrakesh": "heron",
            "ibm_chicago": "nighthawk", "ibm_phoenix": "nighthawk"}   # both Nighthawk r2, same 12x10 lattice
@@ -77,13 +79,18 @@ def sim_backend(machine, name="ibm_chicago"):
     d = json.load(open(topology_file(name)))
     b = GenericBackendV2(num_qubits=d["num_qubits"], coupling_map=[list(e) for e in d["edges"]],
                          basis_gates=BASIS, seed=7)
-    # the generic model draws a different readout length per qubit; the real machines use one length for
-    # all qubits (335 dt on chicago and phoenix), and the N2 / N3 circuit layout relies on that
+    # The generic model's durations are not Nighthawk's (its square_root_n18 shot was ~5x too long, and its
+    # reset longer than its readout). Use phoenix's, read from IBM's returned schedules (Dec 3-4): dt 4 ns,
+    # sx / x 10 dt, cz 17 dt (17-24 on a few couplers), readout 335 dt for every qubit (the N2 / N3 layout
+    # relies on one length), reset 100 dt. Error rates stay generic.
     from qiskit.transpiler import InstructionProperties
-    props = b.target["measure"]
-    length = float(np.median([p.duration for p in props.values()]))
-    for qargs, p in list(props.items()):
-        b.target.update_instruction_properties("measure", qargs, InstructionProperties(duration=length, error=p.error))
+    b.target.dt = NH_DT
+    for name, n_dt in NH_DURATIONS_DT.items():
+        if name not in b.target.operation_names:
+            continue
+        for qargs, p in list(b.target[name].items()):
+            b.target.update_instruction_properties(
+                name, qargs, InstructionProperties(duration=n_dt * NH_DT, error=p.error if p else None))
     return b
 
 

@@ -1,8 +1,8 @@
-"""Experiment P: per-job dispatch cost of a parameterized circuit inside an IBM session
-(Real-Hardware Experiments/P-parametric-session.md).
+"""Experiment S2: per-job dispatch cost of a parameterized circuit inside an IBM session
+(Real-Hardware Experiments/S2-parametric-session.md).
 
 The VQE/QAOA replay charges IBM's session baseline a fixed cost per optimizer step. Our ~1 s figure is
-for ordinary jobs; P measures it for the way such workloads run on IBM: a session in which every step
+for ordinary jobs; S2 measures it for the way such workloads run on IBM: a session in which every step
 submits the same parameterized circuit with new parameter values, waits for the result, then submits
 the next one.
 
@@ -80,7 +80,7 @@ def build(backend, topology=None):
     isa = transpile(ansatz(), backend, optimization_level=OPT_LEVEL, seed_transpiler=0)
     params = list(isa.parameters)
     if not params:
-        raise SystemExit("P: the transpiled ansatz has no free parameters left")
+        raise SystemExit("S2: the transpiled ansatz has no free parameters left")
     plan = plan_jobs()
     sets = np.random.default_rng(SEED).uniform(-math.pi, math.pi, (len(plan), len(params)))
     bound = {j["name"]: isa.assign_parameters(dict(zip(params, sets[j["set"]]))) for j in plan if j["kind"] == "bound"}
@@ -93,15 +93,15 @@ def build(backend, topology=None):
     n_job = len(plan) - n_sess
     est = math.ceil(n_sess * (span + CLOSED_GAP_S)) + n_job * billed
     layout = isa.layout.final_index_layout() if isa.layout else None
-    manifest = {"experiment": "P", "backend_model": backend.name, "machine": MACHINE, "mode": "session+job",
+    manifest = {"experiment": "S2", "backend_model": backend.name, "machine": MACHINE, "mode": "session+job",
                 "ansatz": ansatz().name, "num_parameters": len(params), "parameters": [p.name for p in params],
                 "layout": layout, "opt_level": OPT_LEVEL, "shots": SHOTS, "max_time_s": MAX_TIME_S,
                 "default_rep_delay": default, "plan": plan, "parameter_sets": sets.tolist(),
                 "est_span_s": round(span, 3), "est_total_billed_s": est, "jobs": [],
                 "compiled": {"depth": isa.depth(), "ops": dict(isa.count_ops())}}
-    print(f"  P: 1 session ({n_sess} closed-loop jobs) + {n_job} job-mode jobs, {len(params)} parameters, "
+    print(f"  S2: 1 session ({n_sess} closed-loop jobs) + {n_job} job-mode jobs, {len(params)} parameters, "
           f"estimated {est} s billed (session wall-clock + per job; session capped at {MAX_TIME_S} s)")
-    return {"name": "P", "isa": isa, "params": params, "bound": bound, "manifest": manifest, "est": est}
+    return {"name": "S2", "isa": isa, "params": params, "bound": bound, "manifest": manifest, "est": est}
 
 
 # ---------------------------------------------------------------- submit
@@ -148,7 +148,7 @@ def submit(backend, out_dir, item, backend_name):
         rec["client_result"] = time.time()
         _save(out_dir, m)
 
-    no_session = ("P needs session mode, which this IBM plan does not allow (the free Open plan has no "
+    no_session = ("S2 needs session mode, which this IBM plan does not allow (the free Open plan has no "
                   "sessions). Nothing was submitted. Tell us; run 'python nighthawk.py pack' and send "
                   "nighthawk_all.tar.gz.")
     try:
@@ -338,7 +338,7 @@ def analyze(out_dir):
         key = (row["mode"], row["kind"])
         row["first"] = key not in seen
         seen.add(key)
-    print(f"P on {m.get('backend')}: {len(rows)} of {len(m['jobs'])} jobs with timings; "
+    print(f"S2 on {m.get('backend')}: {len(rows)} of {len(m['jobs'])} jobs with timings; "
           f"fixed cost = execution span - {shot_s * 1e3:.0f} ms of shots")
     print(f"{'mode':<8}{'kind':<7}{'first job':>10}{'median':>9}{'min':>8}{'max':>8}{'n':>4}"
           f"{'idle before':>13}{'turnaround':>12}")

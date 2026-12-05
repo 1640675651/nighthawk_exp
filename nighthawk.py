@@ -6,9 +6,9 @@
     python nighthawk.py run n1            -> N1.tar.gz           after we confirm pre-N1
     python nighthawk.py run n2n3          -> N2N3.tar.gz         after we confirm pre-N2N3 (N2 rides in N3's jobs)
     python nighthawk.py run n3-repeat     -> N3-repeat.tar.gz    at least 20 hours after n2n3
-    python nighthawk.py run s             -> S.tar.gz            shot durations (any time)
+    python nighthawk.py run s1            -> S1.tar.gz           shot durations (any time)
     python nighthawk.py run a             -> A.tar.gz            time interleaving on Heron (ibm_fez; any time)
-    python nighthawk.py run p             -> P.tar.gz            dispatch cost of a parameterized circuit in
+    python nighthawk.py run s2            -> S2.tar.gz           dispatch cost of a parameterized circuit in
                                                                  an IBM session (ibm_fez; not while A runs)
     python nighthawk.py sim n1            -> N1-SIM.tar.gz       the same run on a local simulator: no IBM
                                                                  account, no cost (any run name, or "all")
@@ -41,7 +41,7 @@ BACKEND = "ibm_phoenix"   # the Nighthawk runs; --backend ibm_chicago selects th
 #   needs  a run whose deliverable must exist first (we confirm its results before this one is run)
 #   after  (run, hours): this run repeats part of that one on a different calibration
 #   backend  the machine, when it is not the Nighthawk one (BACKEND)
-# S (lib/shot_time.py) is one batch. P (lib/param_session.py) runs one IBM session, which needs a plan
+# S1 (lib/shot_time.py) is one batch. S2 (lib/param_session.py) runs one IBM session, which needs a plan
 # with session mode, then a few job-mode jobs.
 # A (lib/exp_a.py) runs on Heron without its rep_delay sweep: the main jobs and the positive control.
 RUNS = {
@@ -51,11 +51,11 @@ RUNS = {
     "n2n3": {"file": "N2N3", "items": [("N3", [], 140)], "needs": "pre-n2n3"},
     "n3-repeat": {"file": "N3-repeat", "after": ("n2n3", 20),
                   "items": [("N3", ["--conditions", "n3_2", "n3_6", "--victim-cells", "1"], 45)]},
-    "s": {"file": "S", "items": [("S", [], 180)]},
+    "s1": {"file": "S1", "items": [("S1", [], 180)]},
     "a": {"file": "A", "backend": "ibm_fez", "items": [("A", ["--no-sweep"], 260)]},
-    "p": {"file": "P", "backend": "ibm_fez", "items": [("P", [], 130)]},
+    "s2": {"file": "S2", "backend": "ibm_fez", "items": [("S2", [], 130)]},
 }
-SPECIAL = ("S", "P")   # experiments with their own build / submit / fetch / simulate (not common.py jobs)
+SPECIAL = ("S1", "S2")   # experiments with their own build / submit / fetch / simulate (not common.py jobs)
 
 
 def backend_of(run):
@@ -107,7 +107,7 @@ def modules():
     import param_session
     import pub_order as PO
     import shot_time
-    return C, {"A": exp_a, "N1": exp_n1, "N3": exp_n3, "T": exp_t, "S": shot_time, "P": param_session}, PO
+    return C, {"A": exp_a, "N1": exp_n1, "N3": exp_n3, "T": exp_t, "S1": shot_time, "S2": param_session}, PO
 
 
 def build_exp(C, mod, name, extra, backend, bname, topology=None):
@@ -394,8 +394,8 @@ def cmd_run(a):
     print(f"\n{run}: estimated {total} s (~{total / 60:.1f} min) of QPU time billed to the account.")
     if need:
         print(f"Only continue if we have confirmed your {RUNS[need]['file']} results.")
-    if any(it["name"] == "P" for it in items):
-        print("P runs one IBM session: it is billed for the session's wall-clock time, and the script must stay "
+    if any(it["name"] == "S2" for it in items):
+        print("S2 runs one IBM session: it is billed for the session's wall-clock time, and the script must stay "
               "running until it has submitted its last job (a few minutes once the session starts).")
     if not a.yes and input("Type yes to submit: ").strip().lower() != "yes":
         not_submitted(run_dir)
@@ -406,12 +406,12 @@ def cmd_run(a):
     for it in items:
         if it["name"] == "ORDER":
             PO.submit(backend, os.path.join(run_dir, "pub_order"), dead=it["dead"])
-        elif it["name"] == "S":
-            M["S"].submit(backend, os.path.join(run_dir, "S"), it, backend_of(run))
-        elif it["name"] == "P":
+        elif it["name"] == "S1":
+            M["S1"].submit(backend, os.path.join(run_dir, "S1"), it, backend_of(run))
+        elif it["name"] == "S2":
             try:
-                M["P"].submit(backend, os.path.join(run_dir, "P"), it, backend_of(run))
-            except M["P"].NoSession as e:
+                M["S2"].submit(backend, os.path.join(run_dir, "S2"), it, backend_of(run))
+            except M["S2"].NoSession as e:
                 if not submitted(run):
                     not_submitted(run_dir)
                 sys.exit(str(e))
@@ -442,10 +442,10 @@ def download(C, PO, service, backend, run_dir):
     for d in exp_dirs(run_dir):
         if os.path.basename(d) == "pub_order":
             PO.fetch(service, d, analyze_now=False)
-        elif os.path.basename(d) == "S":
+        elif os.path.basename(d) == "S1":
             import shot_time
             shot_time.fetch(service, d)
-        elif os.path.basename(d) == "P":
+        elif os.path.basename(d) == "S2":
             import param_session
             param_session.fetch(service, d)
         else:
@@ -493,7 +493,7 @@ def summarize(run_dir, quiet=False):
             sub = sum(1 for j in m["jobs"] if j.get("job_id"))
             got = sum(1 for j in m["jobs"] if j["name"] in r)
             billed = sum(((r[k].get("usage") or {}).get("quantum_seconds") or 0) for k in r)
-            if m.get("experiment") == "P":   # its session is billed as a whole
+            if m.get("experiment") == "S2":   # its session is billed as a whole
                 import param_session
                 billed = param_session.billed_s(d)
         complete &= (sub == n and got == n)

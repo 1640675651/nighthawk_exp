@@ -1,4 +1,4 @@
-"""Experiment S: shot-duration spread on Nighthawk (Real-Hardware Experiments/S-shot-duration-spread.md).
+"""Experiment S1: shot-duration spread on Nighthawk (Real-Hardware Experiments/S1-shot-duration-spread.md).
 
 One batch (any plan; billed per job), all jobs submitted at once:
   sweep     5 circuits x {1,000, 25,000, 50,000, 100,000} shots, in shuffled order: per-shot time per
@@ -8,7 +8,7 @@ One batch (any plan; billed per job), all jobs submitted at once:
             be dropped without losing the circuit
   workload  one job holding the paper's 49 workload circuits at 100 shots each: every program's
             compiled schedule (scheduler timing is on for every job)
-Session-mode dispatch is experiment P (param_session.py), not S.
+Session-mode dispatch is experiment S2 (param_session.py), not S1.
 
 Circuits are compiled at optimization level 2, Qiskit's default, as in the paper's runs.
 
@@ -25,7 +25,9 @@ import time
 
 import common as C
 
-SWEEP = ["adder_n4", "qaoa_n6", "simon_n6", "qft_n18", "bigadder_n18"]
+# compiled lengths on phoenix incl. readout (Dec 4, our scheduler): 2.1, 6.7, 17, 40, 153 us -- roughly even on a log
+# scale across the workload's 1.4-153 us, so its longest circuit is measured rather than extrapolated
+SWEEP = ["adder_n4", "qaoa_n6", "bigadder_n18", "sat_n11", "square_root_n18"]
 SWEEP_SHOTS = [1000, 25000, 50000, 100000]
 WORKLOAD_SHOTS = 100
 OPT_LEVEL = 2
@@ -74,7 +76,7 @@ def build(backend, topology=None):
                                            shots=j["shots"])
         est += billed
     dead, off = C.defects(backend.target, topology)
-    manifest = {"experiment": "S", "backend_model": backend.name, "machine": "nighthawk", "mode": "batch",
+    manifest = {"experiment": "S1", "backend_model": backend.name, "machine": "nighthawk", "mode": "batch",
                 "opt_level": OPT_LEVEL, "default_rep_delay": default,
                 "dead_qubits": sorted(dead), "disabled_couplers": sorted(off), "plan": plan, "jobs": [],
                 "est_span_s": {k: round(v, 3) for k, v in spans.items()}, "est_total_billed_s": est,
@@ -82,8 +84,8 @@ def build(backend, topology=None):
                 "compiled": {n: {"num_qubits": len({c.find_bit(q).index for i in c.data for q in i.qubits}),
                                  "depth": c.depth(), "ops": dict(c.count_ops())} for n, c in circs.items()}}
     n_circ = sum(len(j["circuits"]) for j in plan)
-    print(f"  S: 1 batch, {len(plan)} jobs, {n_circ} circuits, estimated {est} s billed")
-    return {"name": "S", "circs": circs, "manifest": manifest, "est": est}
+    print(f"  S1: 1 batch, {len(plan)} jobs, {n_circ} circuits, estimated {est} s billed")
+    return {"name": "S1", "circs": circs, "manifest": manifest, "est": est}
 
 
 # ---------------------------------------------------------------- submit (one batch)
