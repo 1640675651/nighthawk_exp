@@ -12,9 +12,12 @@ job sends the same ISA circuit with one parameter set already assigned. Every jo
 no job repeats an earlier program. 100 shots per job: the shots take ~25 ms on fez, so a job's execution
 span is almost entirely fixed cost.
 
-  session   one IBM session, 8 param and 8 bound jobs alternating (param, bound, param, ...), closed
-            loop: each job is submitted only after the previous result arrived. Closed as soon as the
-            last result is in; max_time caps its billed wall-clock.
+  session   one IBM session, closed loop (each job is submitted only after the previous result arrived),
+            in three blocks: 5 param, 5 bound, 5 param. Param jobs follow each other as in a VQE loop, so
+            IBM can reuse a compiled parameterized program from one job to the next; linear drift cancels
+            by comparing the bound block with the mean of the two param blocks; and the first job of the
+            second param block, which follows bound jobs, shows whether they evicted that program.
+            Closed as soon as the last result is in; max_time caps its billed wall-clock.
   job       after the session: 3 param + 1 bound job in job mode (no session, no batch), closed loop.
             Same day, same options: the reference for the ~1 s figure.
 Scheduler timing is off (real users do not request it), as are dynamical decoupling and twirling.
@@ -36,7 +39,7 @@ MACHINE = "heron"
 DEFAULT_BACKEND = "ibm_fez"
 N_QUBITS, LAYERS = 6, 2
 SHOTS = 100
-SESSION_PAIRS = 8                                   # 8 param + 8 bound jobs in the session
+SESSION_BLOCKS = [("param", 5), ("bound", 5), ("param", 5)]   # session jobs, in order
 JOB_MODE_KINDS = ["param", "bound", "param", "param"]
 OPT_LEVEL = 2
 MAX_TIME_S = 120                                    # hard cap on the session's billed wall-clock
@@ -63,9 +66,9 @@ def ansatz():
 def plan_jobs():
     """Every job in submission order. 'set' indexes the parameter sets; no two jobs share one."""
     jobs, k = [], 0
-    for i in range(SESSION_PAIRS):
-        for kind in ("param", "bound"):
-            jobs.append({"name": f"session_{kind}_{i}", "mode": "session", "kind": kind, "set": k})
+    for b, (kind, n) in enumerate(SESSION_BLOCKS):
+        for i in range(n):
+            jobs.append({"name": f"session_b{b}_{kind}_{i}", "mode": "session", "kind": kind, "block": b, "set": k})
             k += 1
     for i, kind in enumerate(JOB_MODE_KINDS):
         jobs.append({"name": f"job_{kind}_{i}", "mode": "job", "kind": kind, "set": k})
@@ -311,9 +314,10 @@ def simulate(item, out_dir, backend, backend_name, seed=11):
 # ---------------------------------------------------------------- analysis (our side)
 
 def analyze(out_dir):
-    """Per-job fixed cost (execution span minus the shots' own time, ~25 ms), per mode and kind, with the
-    first job of each mode and kind reported separately; the QPU idle time between closed-loop jobs; the
-    client's turnaround; and the decision rule of the writeup."""
+    """Per-job fixed cost (execution span minus the shots' own time, ~25 ms) per session block and per mode
+    and kind, with the first job of each session block reported on its own; drift between the param blocks;
+    the bound block against the param blocks; whether the bound jobs evicted the compiled program; the QPU
+    idle time between closed-loop jobs; the client's turnaround; and the decision rule of the writeup."""
     import numpy as np
     from datetime import datetime
     m = json.load(open(os.path.join(out_dir, "manifest.json")))
@@ -333,33 +337,63 @@ def analyze(out_dir):
             row["idle_before_s"] = ts(r["span_start"]) - ts(p["span_stop"])
         prev[j["mode"]] = r
         rows.append(row)
-    seen, out = set(), {}
+    out = {}
+    blocks = {}
+    for j in m["jobs"]:
+        blocks[j["name"]] = j.get("block")
     for row in rows:
-        key = (row["mode"], row["kind"])
-        row["first"] = key not in seen
-        seen.add(key)
+        row["block"] = blocks.get(row["name"])
+    seen = set()
+    for row in rows:                      # session: the first job of every block is reported on its own
+        key = (row["mode"], row["block"]) if row["mode"] == "session" else None
+        row["first"] = key is not None and key not in seen
+        if key is not None:
+            seen.add(key)
+    f = lambda v, w=8: f"{v:>{w}.3f}" if v is not None else f"{'-':>{w}}"
+    med = lambda xs: float(np.median(xs)) if xs else None
+
+    def stats(grp, steady):
+        idle = [r["idle_before_s"] for r in grp if r["idle_before_s"] is not None]
+        turn = [r["turnaround_s"] for r in grp if r["turnaround_s"] is not None]
+        return {"median_s": med(steady), "min_s": min(steady) if steady else None,
+                "max_s": max(steady) if steady else None, "n": len(steady),
+                "idle_median_s": med(idle), "turnaround_median_s": med(turn)}
+
     print(f"S2 on {m.get('backend')}: {len(rows)} of {len(m['jobs'])} jobs with timings; "
           f"fixed cost = execution span - {shot_s * 1e3:.0f} ms of shots")
-    print(f"{'mode':<8}{'kind':<7}{'first job':>10}{'median':>9}{'min':>8}{'max':>8}{'n':>4}"
-          f"{'idle before':>13}{'turnaround':>12}")
-    for mode in ("session", "job"):
-        for kind in ("param", "bound"):
-            grp = [r for r in rows if r["mode"] == mode and r["kind"] == kind]
-            if not grp:
-                continue
-            steady = [r["fixed_s"] for r in grp if not r["first"]] if mode == "session" else [r["fixed_s"] for r in grp]
-            idle = [r["idle_before_s"] for r in grp if r["idle_before_s"] is not None]
-            turn = [r["turnaround_s"] for r in grp if r["turnaround_s"] is not None]
-            st = {"first_s": grp[0]["fixed_s"], "median_s": float(np.median(steady)) if steady else None,
-                  "min_s": min(steady) if steady else None, "max_s": max(steady) if steady else None,
-                  "n": len(steady), "idle_median_s": float(np.median(idle)) if idle else None,
-                  "turnaround_median_s": float(np.median(turn)) if turn else None}
-            out[f"{mode}_{kind}"] = st
-            f = lambda v, w=8: f"{v:>{w}.3f}" if v is not None else f"{'-':>{w}}"
-            print(f"{mode:<8}{kind:<7}{f(st['first_s'], 10)}{f(st['median_s'], 9)}{f(st['min_s'])}{f(st['max_s'])}"
-                  f"{st['n']:>4}{f(st['idle_median_s'], 13)}{f(st['turnaround_median_s'], 12)}")
-    print("(session: median over the jobs after the first of each kind; job mode: every job, since each one\n"
-          " starts after the device ran other users' jobs)")
+    print(f"{'group':<22}{'first job':>10}{'median':>9}{'min':>8}{'max':>8}{'n':>4}{'idle before':>13}{'turnaround':>12}")
+    sess = [r for r in rows if r["mode"] == "session"]
+    for b in sorted({r["block"] for r in sess}):
+        grp = [r for r in sess if r["block"] == b]
+        st = stats(grp, [r["fixed_s"] for r in grp if not r["first"]])
+        st["first_s"] = grp[0]["fixed_s"] if grp[0]["first"] else None
+        out[f"session_block{b}_{grp[0]['kind']}"] = st
+        print(f"{'session block ' + str(b) + ' ' + grp[0]['kind']:<22}{f(st['first_s'], 10)}{f(st['median_s'], 9)}"
+              f"{f(st['min_s'])}{f(st['max_s'])}{st['n']:>4}{f(st['idle_median_s'], 13)}{f(st['turnaround_median_s'], 12)}")
+    for mode, kind in (("session", "param"), ("session", "bound"), ("job", "param"), ("job", "bound")):
+        grp = [r for r in rows if r["mode"] == mode and r["kind"] == kind]
+        if not grp:
+            continue
+        st = stats(grp, [r["fixed_s"] for r in grp if not r["first"]])
+        out[f"{mode}_{kind}"] = st
+        label = f"{mode} {kind}" + (" (all blocks)" if mode == "session" else "")
+        print(f"{label:<22}{f(None, 10)}{f(st['median_s'], 9)}{f(st['min_s'])}{f(st['max_s'])}{st['n']:>4}"
+              f"{f(st['idle_median_s'], 13)}{f(st['turnaround_median_s'], 12)}")
+    print("(session: medians exclude the first job of each block; job mode: every job, since each one starts\n"
+          " after the device ran other users' jobs)")
+    p0, b1, p2 = (out.get(f"session_block{i}_{k}", {}) for i, k in ((0, "param"), (1, "bound"), (2, "param")))
+    if p0.get("median_s") is not None and p2.get("median_s") is not None:
+        out["drift_param_blocks_s"] = p2["median_s"] - p0["median_s"]
+        print(f"drift: second param block - first = {out['drift_param_blocks_s']:+.3f} s")
+        if b1.get("median_s") is not None:
+            out["bound_minus_param_s"] = b1["median_s"] - (p0["median_s"] + p2["median_s"]) / 2
+            print(f"bound block - mean of the param blocks = {out['bound_minus_param_s']:+.3f} s (linear drift cancels)")
+        if p2.get("first_s") is not None:
+            out["param_after_bound_extra_s"] = p2["first_s"] - p2["median_s"]
+            print(f"first param job after the bound block - rest of its block = {out['param_after_bound_extra_s']:+.3f} s "
+                  f"(if clearly positive, the bound jobs evicted the compiled parameterized program)")
+    if p0.get("first_s") is not None:
+        print(f"first job of the session: {p0['first_s']:.3f} s (cold start, if any)")
     sp = os.path.join(out_dir, "session.json")
     if os.path.exists(sp):
         out["session_usage_s"] = json.load(open(sp)).get("usage_s")
