@@ -1,0 +1,6 @@
+# tested 2026-12-01 with Python 3.12, numpy 2.5.2, python-dotenv 1.2.1
+qiskit==2.5.1
+qiskit-ibm-runtime==0.43.1
+qiskit-aer==0.17.0
+numpy>=2.0
+python-dotenv>=1.0
