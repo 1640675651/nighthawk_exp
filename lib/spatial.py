@@ -348,6 +348,79 @@ def analyze(m, results, rng):
     return C.holm(rows)
 
 
+def position_matched(m, results, cap=6):
+    """Post-hoc check for a stress aftereffect, and effects that do not depend on where the baselines ran.
+
+    Inside one shot IBM runs a job's circuits one after another (in the order its metadata reports). On
+    phoenix (Dec 4) a four-neighbour stress circuit left an aftereffect on the next few Ramsey circuits
+    (~100 us), and N3's Ramsey baselines always ran right after one, so the planned analysis compared every
+    condition with inflated baselines. Here each circuit gets its distance, in circuits, from the last
+    circuit with the job's heaviest stress (most stressed qubits), capped at `cap`. A condition's effect is
+    its d minus the mean d of the non-stress circuits of the same victim at the same distance
+    (excluding the condition itself; all non-stress circuits if none is at that distance). Also reported:
+    non-stress circuits 1-2 circuits after the heavy stress minus those 4 or more after (the aftereffect).
+    Effects come with a standard error over their circuits, no floor and no multiple-test correction."""
+    import numpy as np
+    stressed = lambda meta: sum(len(a["phys"]) for a in (meta.get("timing") or {}).get("aggs", []) if a["kind"] == "stress")
+    per = {}
+    for j in m["jobs"]:
+        res = results.get(j["name"])
+        if not res:
+            continue
+        pubs, n = j["pubs"], len(j["pubs"])
+        order = res.get("exec_order") or list(range(n))
+        load = [stressed(p) for p in pubs]
+        heavy = max(load, default=0)
+        for k, i in enumerate(order):
+            meta = pubs[i]
+            dist = cap
+            if heavy:
+                for back in range(1, n):
+                    if load[order[(k - back) % n]] == heavy:
+                        dist = min(back, cap)
+                        break
+            d = C._mean_d([res["pubs"][i]["v"]], m["ideals"][meta["victim"]])
+            per.setdefault((meta["vcell"], meta["victim"]), []).append((meta["condition"], dist, d, load[i] > 0))
+    out = {}
+    for (vcell, victim), rows in sorted(per.items()):
+        ref = [(c, dist, d) for c, dist, d, st in rows if not st]
+        near = [d for _, dist, d in ref if dist <= 2]
+        far = [d for _, dist, d in ref if dist >= 4]
+        effects = {}
+        for cond in sorted({c for c, *_ in rows if c != "none"}):
+            vals = []
+            for c, dist, d, _ in rows:
+                if c != cond:
+                    continue
+                pool = [dd for cc, di, dd in ref if di == dist and cc != cond] or [dd for cc, _, dd in ref if cc != cond]
+                if pool:
+                    vals.append(d - float(np.mean(pool)))
+            if vals:
+                effects[cond] = {"delta": float(np.mean(vals)), "n": len(vals),
+                                 "se": float(np.std(vals, ddof=1) / np.sqrt(len(vals))) if len(vals) > 1 else None}
+        out[f"{vcell}|{victim}"] = {
+            "vcell": vcell, "victim": victim, "effects": effects,
+            "aftereffect": {"near_minus_far": float(np.mean(near) - np.mean(far)) if near and far else None,
+                            "n_near": len(near), "n_far": len(far), "stress_present": any(st for *_, st in rows)}}
+    return out
+
+
+def print_position_matched(pm, labels):
+    print("\nposition-matched (post hoc): effect vs non-stress circuits at the same distance from the heaviest stress")
+    for key, v in pm.items():
+        a = v["aftereffect"]
+        if a["near_minus_far"] is not None:
+            after = f"aftereffect {a['near_minus_far']:+.4f} (1-2 vs 4+ circuits after, n {a['n_near']}/{a['n_far']})"
+        elif not a.get("stress_present", True):
+            after = "no stress circuit in these jobs: nothing to match (effects equal the planned ones up to the baseline pool)"
+        else:
+            after = "aftereffect not measurable (no non-stress circuit both near and far)"
+        print(f"  {v['vcell']} {v['victim']}: {after}")
+        for cond, e in v["effects"].items():
+            se = f" +- {e['se']:.4f}" if e["se"] is not None else ""
+            print(f"      {labels.get(cond, cond):<34}{e['delta']:+.4f}{se}  (n {e['n']})")
+
+
 def print_rows(rows, labels):
     print(f"{'victim cell':<13}{'victim':<14}{'condition':<34}{'d_base':>7}{'delta':>9}  {'95% CI':<19}{'floor':>7} {'p_holm':>7} effect")
     for r in rows:

@@ -86,6 +86,8 @@ def build(placer, a, dead, off):
 def analyze(m, results, a, rng):
     rows = SP.analyze(m, results, rng)
     SP.print_rows(rows, LABELS)
+    pm = SP.position_matched(m, results)
+    SP.print_position_matched(pm, LABELS)
     by = lambda c: any(r["effect"] for r in rows if r["condition"] in (c, c + "_ro"))   # gates or readout
     ran = {r["condition"] for r in rows}
     v = {name: by(c) for name, c in (("reset_1link", "reset1"), ("reset_2links", "reset2"), ("reset_far", "resetfar"))
@@ -93,4 +95,4 @@ def analyze(m, results, a, rng):
     print("\nverdict:", v, "->",
           "synchronous scheduling argument stands (disturbance at 2 links)" if v.get("reset_2links") else
           "no disturbance at 2 links: drop reset crosstalk as a reason for synchronous scheduling")
-    return {"rows": rows, "verdict": v}
+    return {"rows": rows, "verdict": v, "position_matched": pm}

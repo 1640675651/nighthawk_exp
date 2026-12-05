@@ -78,6 +78,8 @@ def build(placer, a, dead, off):
 def analyze(m, results, a, rng):
     rows = SP.analyze(m, results, rng)
     SP.print_rows(rows, LABELS)
+    pm = SP.position_matched(m, results)
+    SP.print_position_matched(pm, LABELS)
     eff = {r["condition"]: r["effect"] for r in rows}
     by = lambda c: [r for r in rows if r["condition"] == c]
     one_link = any(r["effect"] for c in ("n3_2", "n3_6") for r in by(c))   # N2's reset rows do not decide padding
@@ -89,4 +91,4 @@ def analyze(m, results, a, rng):
     else:
         decision = "isolation open: even 2 links shows an effect"
     print("\npartition decision:", decision)
-    return {"rows": rows, "decision": decision, "effects": eff}
+    return {"rows": rows, "decision": decision, "effects": eff, "position_matched": pm}
